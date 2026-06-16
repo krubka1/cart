@@ -45,7 +45,9 @@ cart run
 | `cart run` | Build and run |
 | `cart test` | Run tests |
 | `cart add <dep>` | Add a dependency |
+| `cart remove <dep>` | Remove a dependency |
 | `cart clean` | Clean build artifacts |
+| `cart lsp` | Print path to `compile_commands.json` for editors |
 
 ## Dependencies
 
@@ -74,12 +76,29 @@ cart add x11 --system
 ## How it works
 
 1. `cart build` reads `cart.toml` from the current directory
-2. Fetches git dependencies into `~/.cart/cache/`
-3. Generates `CMakeLists.txt` with FetchContent and pkg-config
-4. Configures with CMake + Ninja
+2. Fetches git dependencies into `.cart/vendor/` (project-local, not global cache)
+3. Generates `CMakeLists.txt` into `.cart/generated/` with FetchContent and pkg-config
+4. Configures with CMake (Ninja preferred, auto-detected)
 5. Builds your project
 
-The generated `CMakeLists.txt` is written to the project root so you can inspect or debug it.
+The generated `CMakeLists.txt` lives in `.cart/generated/` — your project root stays clean with only `cart.toml` visible. A `compile_commands.json` symlink is placed at the project root for LSP support (clangd picks it up automatically).
+
+### Version safety
+
+Every build pins the exact commit SHA of each dependency in `.cart/cart.lock`:
+
+```toml
+[dependencies.fmt]
+version = "10.2.1"
+url = "https://github.com/fmtlib/fmt"
+commit = "e69e5f977d458f2650bb346dadf2ad30c5320281"
+```
+
+If a dependency's remote changes (force-push, rewrite), cart warns you because the fetched commit doesn't match the locked SHA. Update by changing the tag in `cart.toml` and rebuilding.
+
+### Editor integration
+
+`cart lsp` prints the path to `compile_commands.json`. Editors like Neovim (clangd) and VS Code find it automatically at the project root — no manual LSP configuration needed.
 
 ## cart.toml reference
 
