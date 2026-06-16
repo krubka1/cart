@@ -1,71 +1,62 @@
 use colored::Colorize;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-const CACHE_DIR: &str = ".cart/cache";
+const VENDOR_DIR: &str = "vendor";
 
-fn cache_root() -> PathBuf {
-    let home = dirs::home_dir().expect("Could not find home directory");
-    home.join(CACHE_DIR)
+fn vendor_root(project_root: &Path) -> PathBuf {
+    project_root.join(".cart").join(VENDOR_DIR)
 }
 
-fn cached_path(name: &str) -> PathBuf {
-    cache_root().join(name)
+fn vendor_path(project_root: &Path, name: &str) -> PathBuf {
+    vendor_root(project_root).join(name)
 }
 
-fn cached_tag_path(name: &str) -> PathBuf {
-    cached_path(name).join(".cart_tag")
+fn is_cached(project_root: &Path, name: &str) -> bool {
+    vendor_path(project_root, name).join(".git").exists()
 }
 
-fn is_cached(name: &str, tag: &str) -> bool {
-    let dest = cached_path(name);
-    if !dest.join(".git").exists() {
-        return false;
-    }
-    let tag_path = cached_tag_path(name);
-    if !tag_path.exists() {
-        return false;
-    }
-    match std::fs::read_to_string(&tag_path) {
-        Ok(stored) => stored.trim() == tag,
-        Err(_) => false,
+fn cached_commit(project_root: &Path, name: &str) -> Option<String> {
+    let repo = vendor_path(project_root, name);
+    let output = Command::new("git")
+        .args(["-C", &repo.to_string_lossy(), "rev-parse", "HEAD"])
+        .output()
+        .ok()?;
+    if output.status.success() {
+        Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    } else {
+        None
     }
 }
 
-pub fn ensure_fetched(name: &str, url: &str, tag: &str) -> anyhow::Result<PathBuf> {
-    let dest = cached_path(name);
+pub fn ensure_fetched(project_root: &Path, name: &str, url: &str, tag: &str) -> anyhow::Result<(PathBuf, String)> {
+    let dest = vendor_path(project_root, name);
 
-    if is_cached(name, tag) {
-        return Ok(dest);
+    if is_cached(project_root, name) && let Some(commit) = cached_commit(project_root, name) {
+        return Ok((dest, commit));
     }
 
     if dest.exists() {
         std::fs::remove_dir_all(&dest)?;
     }
-    std::fs::create_dir_all(cache_root())?;
+    std::fs::create_dir_all(vendor_root(project_root))?;
 
-    // Spawn git clone in background thread to animate spinner
     let dest_clone = dest.clone();
     let url_owned = url.to_owned();
     let tag_owned = tag.to_owned();
     let handle = std::thread::spawn(move || {
-        // Clone default branch shallow, then fetch the specific tag.
-        // Using --branch with annotated tags in shallow clones is unreliable,
-        // so we do a two-step: clone + explicit tag fetch.
         let result = Command::new("git")
             .args(["clone", "--depth", "1", "--quiet", &url_owned, &dest_clone.to_string_lossy()])
             .output();
-        if let Ok(output) = &result {
-            if output.status.success() {
-                let _ = Command::new("git")
-                    .args(["-C", &dest_clone.to_string_lossy(), "fetch", "--depth", "1", "origin", "tag", &tag_owned])
-                    .output();
-                let _ = Command::new("git")
-                    .args(["-C", &dest_clone.to_string_lossy(), "checkout", "--quiet", &format!("tags/{}", tag_owned)])
-                    .output();
-            }
+        if let Ok(output) = &result && output.status.success() {
+            let _ = Command::new("git")
+                .args(["-C", &dest_clone.to_string_lossy(), "fetch", "--depth", "1", "origin", "tag", &tag_owned])
+                .output();
+            let _ = Command::new("git")
+                .args(["-C", &dest_clone.to_string_lossy(), "checkout", "--quiet", &format!("tags/{}", tag_owned)])
+                .output();
         }
         result
     });
@@ -93,7 +84,8 @@ pub fn ensure_fetched(name: &str, url: &str, tag: &str) -> anyhow::Result<PathBu
     eprintln!("  {} Fetched {} v{}        ",
         "✓".green().bold(), name.cyan(), tag);
 
-    std::fs::write(cached_tag_path(name), tag)?;
+    let commit = cached_commit(project_root, name)
+        .ok_or_else(|| anyhow::anyhow!("Failed to resolve commit SHA for {}", name))?;
 
-    Ok(dest)
+    Ok((dest, commit))
 }

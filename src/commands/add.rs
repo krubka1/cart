@@ -53,8 +53,10 @@ pub fn execute(
     config.write_to_file(&config_path)?;
 
     // Update lock file
+    let cart = root.join(".cart");
+    std::fs::create_dir_all(&cart)?;
     let lock = config.generate_lock();
-    lock.write_to_file(&root.join("cart.lock"))?;
+    lock.write_to_file(&cart.join("cart.lock"))?;
 
     crate::action("Added", dependency);
     Ok(())

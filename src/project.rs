@@ -61,8 +61,10 @@ int main(int argc, char* argv[]) {{
     std::fs::write(project_dir.join("src").join(&src_filename), main_content)?;
 
     // Create .gitignore
-    let gitignore = r#"build/
+    let gitignore = r#".cart/
 cmake-build-*/
+build/
+compile_commands.json
 .vscode/
 .idea/
 *.o

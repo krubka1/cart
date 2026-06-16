@@ -1,5 +1,11 @@
 /target/
 /build/
+
+# cart build artifacts
+.cart/
+CMakeLists.txt
+compile_commands.json
+
 *.swp
 *.swo
 *~

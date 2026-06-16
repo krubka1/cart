@@ -9,7 +9,6 @@ pub struct BuildSystem;
 impl BuildSystem {
     pub fn generate_cmake_lists(
         config: &Config,
-        _project_root: &Path,
         cache_dirs: &HashMap<String, PathBuf>,
     ) -> anyhow::Result<String> {
         let project_name = &config.project.name;
@@ -19,6 +18,7 @@ impl BuildSystem {
 
         let mut cm = String::new();
         cm.push_str("cmake_minimum_required(VERSION 3.18)\n");
+        cm.push_str("get_filename_component(PROJECT_ROOT \"${CMAKE_CURRENT_LIST_DIR}/../..\" ABSOLUTE)\n");
         cm.push_str(&format!("project({} LANGUAGES C CXX)\n\n", project_name));
 
         // === FetchContent for git/fetch dependencies ===
@@ -75,19 +75,19 @@ impl BuildSystem {
 
         // === Source files ===
         cm.push_str("file(GLOB_RECURSE SOURCES\n");
-        cm.push_str("    src/*.cpp src/*.cxx src/*.cc src/*.c\n");
+        cm.push_str("    ${PROJECT_ROOT}/src/*.cpp ${PROJECT_ROOT}/src/*.cxx ${PROJECT_ROOT}/src/*.cc ${PROJECT_ROOT}/src/*.c\n");
         for dir in &config.source.extra_dirs {
-            cm.push_str(&format!("    {}/*.cpp {}/*.cxx {}/*.cc {}/*.c\n",
+            cm.push_str(&format!("    ${{PROJECT_ROOT}}/{}/*.cpp ${{PROJECT_ROOT}}/{}/*.cxx ${{PROJECT_ROOT}}/{}/*.cc ${{PROJECT_ROOT}}/{}/*.c\n",
                 dir, dir, dir, dir));
         }
         cm.push_str(")\n");
         for file in &config.source.extra_files {
-            cm.push_str(&format!("list(APPEND SOURCES ${{CMAKE_CURRENT_SOURCE_DIR}}/{})\n", file));
+            cm.push_str(&format!("list(APPEND SOURCES ${{PROJECT_ROOT}}/{})\n", file));
         }
         cm.push_str("file(GLOB_RECURSE HEADERS\n");
-        cm.push_str("    src/*.hpp src/*.h src/*.hxx\n    include/*.hpp include/*.h\n");
+        cm.push_str("    ${PROJECT_ROOT}/src/*.hpp ${PROJECT_ROOT}/src/*.h ${PROJECT_ROOT}/src/*.hxx\n    ${PROJECT_ROOT}/include/*.hpp ${PROJECT_ROOT}/include/*.h\n");
         for dir in &config.source.extra_dirs {
-            cm.push_str(&format!("    {}/*.hpp {}/*.h {}/*.hxx\n", dir, dir, dir));
+            cm.push_str(&format!("    ${{PROJECT_ROOT}}/{}/*.hpp ${{PROJECT_ROOT}}/{}/*.h ${{PROJECT_ROOT}}/{}/*.hxx\n", dir, dir, dir));
         }
         cm.push_str(")\n\n");
 
@@ -179,24 +179,19 @@ impl BuildSystem {
 
         // === Include directories ===
         cm.push_str("\ntarget_include_directories(${PROJECT_NAME} PRIVATE\n");
-        cm.push_str("    ${CMAKE_CURRENT_SOURCE_DIR}/src\n");
-        cm.push_str("    ${CMAKE_CURRENT_SOURCE_DIR}/include\n");
+        cm.push_str("    ${PROJECT_ROOT}\n");
         for dir in &config.include.dirs {
-            cm.push_str(&format!("    ${{CMAKE_CURRENT_SOURCE_DIR}}/{}\n", dir));
+            cm.push_str(&format!("    ${{PROJECT_ROOT}}/{}\n", dir));
         }
         for (name, _) in &config.fetch {
             cm.push_str(&format!("    ${{{}}}\n", format!("{}_SOURCE_DIR", name)));
-            // backends subdirectory (common for imgui backends)
-            cm.push_str(&format!("    ${{{}}}/backends\n", format!("{}_SOURCE_DIR", name)));
-            // src subdirectory (common for libraries with src/ layout)
-            cm.push_str(&format!("    ${{{}}}/src\n", format!("{}_SOURCE_DIR", name)));
         }
         cm.push_str(")\n");
 
         // === Force-include headers ===
         for header in &config.compile.force_include {
             cm.push_str(&format!(
-                "target_compile_options(${{PROJECT_NAME}} PRIVATE -include ${{CMAKE_CURRENT_SOURCE_DIR}}/{})\n",
+                "target_compile_options(${{PROJECT_NAME}} PRIVATE -include ${{PROJECT_ROOT}}/{})\n",
                 header
             ));
         }
@@ -235,11 +230,25 @@ impl BuildSystem {
         }
 
         // === Warnings ===
-        cm.push_str("\ntarget_compile_options(${PROJECT_NAME} PRIVATE\n");
-        for flag in config.warning_flags() {
-            cm.push_str(&format!("    $<$<COMPILE_LANGUAGE:CXX>:{}>\n", flag));
+        let warning_level = config.build.warnings.as_str();
+        if warning_level != "none" {
+            cm.push_str("\nif(CMAKE_CXX_COMPILER_ID MATCHES \"GNU|Clang|AppleClang\")\n");
+            cm.push_str("target_compile_options(${PROJECT_NAME} PRIVATE\n");
+            for flag in config.warning_flags() {
+                cm.push_str(&format!("    $<$<COMPILE_LANGUAGE:CXX>:{}>\n", flag));
+            }
+            cm.push_str(")\n");
+            cm.push_str("elseif(MSVC)\n");
+            cm.push_str("target_compile_options(${PROJECT_NAME} PRIVATE\n");
+            let msvc = match warning_level {
+                "all" => "/W4",
+                "extra" => "/W3",
+                _ => "/W3",
+            };
+            cm.push_str(&format!("    $<$<COMPILE_LANGUAGE:CXX>:{}>\n", msvc));
+            cm.push_str(")\n");
+            cm.push_str("endif()\n");
         }
-        cm.push_str(")\n");
 
         // === C++ Standard ===
         let std_num = config.project.edition.trim_start_matches("c++");
@@ -252,7 +261,7 @@ impl BuildSystem {
         ));
 
         // === Tests ===
-        cm.push_str("\nif(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests)\n");
+        cm.push_str("\nif(EXISTS ${PROJECT_ROOT}/tests)\n");
         cm.push_str("    add_subdirectory(tests)\n");
         cm.push_str("endif()\n");
 
@@ -264,9 +273,14 @@ impl BuildSystem {
         cmd.arg("-S")
             .arg(project_root)
             .arg("-B")
-            .arg(build_dir)
-            .arg("-G")
-            .arg("Ninja");
+            .arg(build_dir);
+
+        // Use Ninja if available (fast), fall back to CMake's default generator
+        if has_ninja() {
+            cmd.arg("-GNinja");
+        }
+
+        cmd.arg("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON");
 
         if release {
             cmd.arg("-DCMAKE_BUILD_TYPE=Release");
@@ -300,14 +314,23 @@ impl BuildSystem {
         Ok(())
     }
 
-    pub fn fetch_deps(config: &Config) -> anyhow::Result<HashMap<String, PathBuf>> {
+    pub fn fetch_deps(config: &Config, project_root: &Path) -> anyhow::Result<(HashMap<String, PathBuf>, HashMap<String, String>)> {
         let mut cache_dirs = HashMap::new();
+        let mut commits = HashMap::new();
         for (name, entry) in &config.fetch {
-            let cache_path = cache::ensure_fetched(name, &entry.url, &entry.tag)?;
+            let (cache_path, commit) = cache::ensure_fetched(project_root, name, &entry.url, &entry.tag)?;
             cache_dirs.insert(name.clone(), cache_path);
+            commits.insert(name.clone(), commit);
         }
-        Ok(cache_dirs)
+        Ok((cache_dirs, commits))
     }
+}
+
+fn has_ninja() -> bool {
+    Command::new("ninja")
+        .arg("--version")
+        .output()
+        .is_ok()
 }
 
 fn capitalize(s: &str) -> String {

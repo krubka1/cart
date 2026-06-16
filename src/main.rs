@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use colored::Colorize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 mod build;
 mod cache;
@@ -55,6 +55,17 @@ enum Commands {
         #[arg(long)]
         system: bool,
     },
+    /// Remove a dependency
+    Remove {
+        /// Dependency name to remove
+        dependency: String,
+    },
+    /// Print path to compile_commands.json for LSP integration
+    Lsp {
+        /// Use release build directory
+        #[arg(long)]
+        release: bool,
+    },
 }
 
 fn main() {
@@ -68,6 +79,12 @@ fn main() {
         Commands::Clean => commands::clean::execute(),
         Commands::Add { dependency, git, tag, system } => {
             commands::add::execute(&dependency, git.as_deref(), tag.as_deref(), system)
+        }
+        Commands::Remove { dependency } => {
+            commands::remove::execute(&dependency)
+        }
+        Commands::Lsp { release } => {
+            commands::lsp::execute(release)
         }
     };
 
@@ -107,4 +124,26 @@ pub fn action_warn(action: &str, msg: &str) {
 
 pub fn action_error(action: &str, msg: &str) {
     eprintln!("  {:>8} {}", action.red().bold(), msg);
+}
+
+pub fn symlink_compile_commands(build_dir: &Path, root: &Path) {
+    let src = build_dir.join("compile_commands.json");
+    let dst = root.join("compile_commands.json");
+    if !src.exists() {
+        return;
+    }
+    let _ = std::fs::remove_file(&dst);
+    #[cfg(unix)]
+    {
+        let _ = std::os::unix::fs::symlink(&src, &dst);
+    }
+    #[cfg(windows)]
+    {
+        match std::os::windows::fs::symlink_file(&src, &dst) {
+            Ok(_) => {}
+            Err(_) => {
+                let _ = std::fs::copy(&src, &dst);
+            }
+        }
+    }
 }

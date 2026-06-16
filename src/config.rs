@@ -248,6 +248,9 @@ pub struct LockEntry {
     pub version: String,
     pub url: Option<String>,
     pub hash: Option<String>,
+    /// Resolved commit SHA after fetch
+    #[serde(default)]
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -257,7 +260,6 @@ pub struct LockFile {
 }
 
 impl LockFile {
-    #[allow(dead_code)]
     pub fn from_file(path: &Path) -> anyhow::Result<Self> {
         let contents = std::fs::read_to_string(path)?;
         Ok(toml::from_str(&contents)?)
@@ -267,6 +269,22 @@ impl LockFile {
         let contents = toml::to_string_pretty(self)?;
         std::fs::write(path, contents)?;
         Ok(())
+    }
+
+    /// Returns warnings about deps in config that aren't yet locked
+    pub fn verify(&self, config: &Config) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for name in config.fetch.keys() {
+            if !self.dependencies.contains_key(name) {
+                warnings.push(format!("Dependency '{}' is not yet locked", name));
+            }
+        }
+        for name in config.dependencies.keys() {
+            if !self.dependencies.contains_key(name) {
+                warnings.push(format!("System dependency '{}' is not yet locked", name));
+            }
+        }
+        warnings
     }
 }
 
@@ -299,17 +317,19 @@ impl Config {
     pub fn generate_lock(&self) -> LockFile {
         let mut deps = HashMap::new();
         for (name, version) in &self.dependencies {
-            deps.insert(name.clone(), LockEntry {
-                version: version.clone(),
-                url: None,
-                hash: None,
-            });
+        deps.insert(name.clone(), LockEntry {
+            version: version.clone(),
+            url: None,
+            hash: None,
+            commit: None,
+        });
         }
         for (name, entry) in &self.fetch {
             deps.insert(name.clone(), LockEntry {
                 version: entry.tag.clone(),
                 url: Some(entry.url.clone()),
                 hash: None,
+                commit: None,
             });
         }
         LockFile {
