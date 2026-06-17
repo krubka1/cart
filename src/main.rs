@@ -54,6 +54,9 @@ enum Commands {
         /// Mark as system dependency (use pkg-config / find_package)
         #[arg(long)]
         system: bool,
+        /// Use the latest available tag (auto-resolves from remote)
+        #[arg(long)]
+        latest: bool,
     },
     /// Remove a dependency
     Remove {
@@ -77,8 +80,8 @@ fn main() {
         Commands::Run { release } => commands::run::execute(release),
         Commands::Test => commands::test::execute(),
         Commands::Clean => commands::clean::execute(),
-        Commands::Add { dependency, git, tag, system } => {
-            commands::add::execute(&dependency, git.as_deref(), tag.as_deref(), system)
+        Commands::Add { dependency, git, tag, system, latest } => {
+            commands::add::execute(&dependency, git.as_deref(), tag.as_deref(), system, latest)
         }
         Commands::Remove { dependency } => {
             commands::remove::execute(&dependency)
