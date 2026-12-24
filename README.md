@@ -142,6 +142,11 @@ windows = ["ws2_32"]
 macos = ["pthread"]
 ```
 
+## How this was made
+
+This project was made entirely with AI. I came up with the idea and directed it;
+the code was written by AI tools, not by hand. I made it out of boredom, for fun.
+
 ## License
 
 MIT
